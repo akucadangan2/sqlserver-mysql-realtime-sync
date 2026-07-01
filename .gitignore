@@ -1,0 +1,5 @@
+config.py
+sync_state.txt
+sync.log
+__pycache__/
+*.pyc
