@@ -1,0 +1,218 @@
+# sqlserver-mysql-realtime-sync
+
+A lightweight Python script for real-time polling-based synchronization from **SQL Server** (e.g. OtomaX SMS Gateway) to **MySQL** (e.g. DigitalOcean Managed Database), with configurable sender filtering and automatic state recovery.
+
+---
+
+## Features
+
+- Polls SQL Server every N seconds for new rows (configurable interval)
+- Filters rows by sender/provider (e.g. TELKOMSEL, XL, 858, AXIS)
+- Maps internal column values to human-readable names via JOIN (e.g. COM port names)
+- Uses `INSERT IGNORE` — safe to re-run, no duplicates
+- Persists last synced record ID in a state file — auto-recovers after downtime or internet drop
+- Connects to SQL Server via Windows Authentication (no password stored)
+- SSL support for DigitalOcean Managed MySQL
+- Logs to both file and stdout
+- Compatible with Windows Task Scheduler for auto-start on reboot
+
+---
+
+## Architecture
+
+```
+GSM Modems (COM ports)
+       │
+       ▼
+OtomaX Software  ──insert──►  SQL Server Express (dbo.inbox)
+                                        │
+                                 sync_inbox.py
+                                 (polls every 3s)
+                                        │
+                                        ▼
+                              MySQL DigitalOcean
+                              (table: inbox)
+                                        │
+                                   VIEW: inbox_legacy
+                                   (partner-friendly column names)
+                                        │
+                                        ▼
+                              Partner Portal (SELECT only)
+```
+
+---
+
+## Requirements
+
+- Python 3.8+
+- `pyodbc` — SQL Server connector
+- `pymysql` — MySQL connector
+- ODBC Driver for SQL Server (e.g. `ODBC Driver 17 for SQL Server`)
+
+Install dependencies:
+
+```bash
+pip install pyodbc pymysql
+```
+
+---
+
+## Setup
+
+### 1. Clone this repository
+
+```bash
+git clone https://github.com/YOUR_USERNAME/sqlserver-mysql-realtime-sync.git
+cd sqlserver-mysql-realtime-sync
+```
+
+### 2. Configure `config.py`
+
+Copy the example config and fill in your credentials:
+
+```bash
+cp config.example.py config.py
+```
+
+Edit `config.py`:
+
+```python
+# SQL Server (source)
+SQLSERVER_DRIVER   = "ODBC Driver 17 for SQL Server"
+SQLSERVER_HOST     = r"YOUR_PC_NAME\SQLEXPRESS"   # e.g. MOCHAN\SQLEXPRESS
+SQLSERVER_DATABASE = "your_source_database"        # e.g. otomax
+
+# MySQL (destination)
+MYSQL_HOST     = "your-mysql-host.db.ondigitalocean.com"
+MYSQL_PORT     = 25060
+MYSQL_USER     = "your_mysql_user"
+MYSQL_PASSWORD = "your_mysql_password"
+MYSQL_DATABASE = "your_target_database"
+
+# Sync settings
+POLL_INTERVAL = 3   # seconds between each poll cycle
+
+# Sender filter — only rows with these values in the 'pengirim' column will be synced
+ALLOWED_SENDERS = ("TELKOMSEL", "XL", "858", "AXIS")
+```
+
+### 3. Prepare the target MySQL table
+
+Run this on your MySQL database to create the `inbox` table:
+
+```sql
+CREATE TABLE IF NOT EXISTS inbox (
+    kode           BIGINT PRIMARY KEY,
+    tgl_entri      DATETIME(3),
+    penerima       VARCHAR(255),
+    pengirim       VARCHAR(255),
+    tipe_pengirim  CHAR(1),
+    pesan          VARCHAR(8000),
+    status         TINYINT,
+    kode_terminal  VARCHAR(20),
+    tgl_status     DATETIME(3),
+    kode_reseller  VARCHAR(20),
+    kode_transaksi INT,
+    is_jawaban     TINYINT,
+    service_center VARCHAR(100),
+    is_cs          TINYINT,
+    kode_jawaban_cs BIGINT,
+    hash           VARCHAR(30)
+) CHARACTER SET utf8mb4;
+```
+
+Optionally, create a partner-friendly VIEW with standardized column names:
+
+```sql
+CREATE VIEW inbox_legacy AS
+SELECT
+    tgl_entri     AS UpdatedInDB,
+    pengirim      AS SenderNumber,
+    pesan         AS TextDecoded,
+    kode          AS ID,
+    kode_terminal AS RecipientID
+FROM inbox;
+```
+
+### 4. Run the sync script
+
+```bash
+cd D:\
+py sync_inbox.py
+```
+
+Keep the terminal window open, or set up Task Scheduler (see below).
+
+---
+
+## Auto-start with Windows Task Scheduler
+
+To automatically start the sync script when the PC reboots:
+
+1. Open **Task Scheduler** → Create Basic Task
+2. Trigger: **At startup** (or At log on)
+3. Action: **Start a program**
+   - Program: `py`
+   - Arguments: `D:\sync_inbox.py`
+   - Start in: `D:\`
+4. Check "Run whether user is logged on or not" if needed
+
+---
+
+## Partner read-only access (MySQL)
+
+To give a partner read-only access to your MySQL database:
+
+```sql
+-- Create user
+CREATE USER 'partner_readonly'@'%' IDENTIFIED BY 'strong_password_here';
+
+-- Grant read-only access to your database
+GRANT SELECT ON your_target_database.* TO 'partner_readonly'@'%';
+FLUSH PRIVILEGES;
+```
+
+Make sure to whitelist the partner's server IP in your database provider's **Network Access / Trusted Sources** settings before sharing credentials.
+
+---
+
+## State & log files
+
+| File              | Purpose                                      |
+|-------------------|----------------------------------------------|
+| `sync_state.txt`  | Stores the last successfully synced record ID |
+| `sync.log`        | Full sync log with timestamps and errors      |
+
+The state file ensures no data is lost or duplicated — if the connection drops, the script resumes from the last successful record on the next successful poll.
+
+---
+
+## Project structure
+
+```
+sqlserver-mysql-realtime-sync/
+├── sync_inbox.py        # Main sync script
+├── config.py            # Your credentials (gitignored)
+├── config.example.py    # Template — safe to commit
+├── sync_state.txt       # Auto-generated, stores last synced ID
+├── sync.log             # Auto-generated, sync activity log
+└── README.md
+```
+
+---
+
+## .gitignore
+
+Make sure `config.py`, `sync_state.txt`, and `sync.log` are not committed:
+
+```
+config.py
+sync_state.txt
+sync.log
+```
+
+---
+
+## License
+
+MIT License — free to use, modify, and distribute.
